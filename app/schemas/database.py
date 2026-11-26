@@ -1,10 +1,20 @@
-"""Database models using SQLAlchemy."""
+"""SQLAlchemy database models and async session management."""
 
 import uuid
 from datetime import UTC, datetime
 from typing import Any, AsyncGenerator
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -14,19 +24,14 @@ settings = get_settings()
 
 
 def utc_now() -> datetime:
-    """Return a timezone-aware UTC timestamp."""
     return datetime.now(UTC)
 
 
 class Base(DeclarativeBase):
-    """Base class for all database models."""
-
     pass
 
 
 class User(Base):
-    """User model for authentication."""
-
     __tablename__ = "users"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -52,9 +57,8 @@ class User(Base):
 
 
 class Document(Base):
-    """Document model for storing uploaded files."""
-
     __tablename__ = "documents"
+    __table_args__ = (Index("ix_documents_user_status", "user_id", "status"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id: Mapped[str] = mapped_column(
@@ -80,8 +84,6 @@ class Document(Base):
 
 
 class Conversation(Base):
-    """Conversation model for chat history."""
-
     __tablename__ = "conversations"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -101,9 +103,8 @@ class Conversation(Base):
 
 
 class Message(Base):
-    """Message model for storing chat messages."""
-
     __tablename__ = "messages"
+    __table_args__ = (Index("ix_messages_conversation_created", "conversation_id", "created_at"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     conversation_id: Mapped[str] = mapped_column(
@@ -115,21 +116,21 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     sources: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="complete", server_default="complete")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
     conversation: Mapped["Conversation"] = relationship("Conversation", back_populates="messages")
 
 
 class APIKey(Base):
-    """API Key model for programmatic access."""
-
     __tablename__ = "api_keys"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    key_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
     name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -138,21 +139,15 @@ class APIKey(Base):
     user: Mapped["User"] = relationship("User", back_populates="api_keys")
 
 
-# Database engine and session setup
-_engine_kwargs = {
-    "echo": settings.database_echo,
-}
-
-# Pool options only apply to connection-pool-capable backends (e.g. PostgreSQL)
+engine_kwargs: dict[str, Any] = {"echo": settings.database_echo}
 if settings.database_url.startswith("postgresql"):
-    _engine_kwargs.update(
+    engine_kwargs.update(
         pool_size=settings.database_pool_size,
         max_overflow=settings.database_max_overflow,
         pool_pre_ping=True,
     )
 
-engine = create_async_engine(settings.database_url, **_engine_kwargs)
-
+engine = create_async_engine(settings.database_url, **engine_kwargs)
 async_session_maker = async_sessionmaker(
     engine,
     class_=AsyncSession,
@@ -161,7 +156,6 @@ async_session_maker = async_sessionmaker(
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
-    """Get database session."""
     async with async_session_maker() as session:
         try:
             yield session
@@ -171,9 +165,3 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             raise
         finally:
             await session.close()
-
-
-async def init_db() -> None:
-    """Initialize database tables."""
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)

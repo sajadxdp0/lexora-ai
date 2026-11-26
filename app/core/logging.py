@@ -2,10 +2,11 @@
 
 import logging
 import sys
-from typing import Any
+from typing import Any, cast
 
 import structlog
 from structlog.stdlib import LoggerFactory
+from structlog.typing import Processor
 
 from app.config import get_settings
 
@@ -20,7 +21,7 @@ def configure_logging() -> None:
         level=getattr(logging, settings.log_level.upper()),
     )
 
-    processors = [
+    processors: list[Processor] = [
         structlog.contextvars.merge_contextvars,
         structlog.stdlib.add_log_level,
         structlog.stdlib.add_logger_name,
@@ -57,4 +58,4 @@ def get_logger(name: str | None = None, **initial_context: Any) -> structlog.Bou
     logger = structlog.get_logger(name)
     if initial_context:
         logger = logger.bind(**initial_context)
-    return logger
+    return cast(structlog.BoundLogger, logger)

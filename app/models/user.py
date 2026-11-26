@@ -1,35 +1,40 @@
-"""Pydantic models for API requests and responses."""
+"""Pydantic request and response schemas."""
 
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
-# User models
 class UserBase(BaseModel):
-    """Base user model."""
-
     email: EmailStr
-    full_name: Optional[str] = None
+    full_name: Optional[str] = Field(default=None, max_length=255)
 
 
 class UserCreate(UserBase):
-    """Model for creating a new user."""
+    password: str = Field(..., min_length=8, max_length=72)
 
-    password: str = Field(..., min_length=8, max_length=100)
+    @field_validator("password")
+    @classmethod
+    def validate_password_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Password must be at most 72 UTF-8 bytes")
+        return value
 
 
 class UserUpdate(BaseModel):
-    """Model for updating user information."""
+    full_name: Optional[str] = Field(default=None, max_length=255)
+    password: Optional[str] = Field(default=None, min_length=8, max_length=72)
 
-    full_name: Optional[str] = None
-    password: Optional[str] = Field(None, min_length=8, max_length=100)
+    @field_validator("password")
+    @classmethod
+    def validate_password_bytes(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and len(value.encode("utf-8")) > 72:
+            raise ValueError("Password must be at most 72 UTF-8 bytes")
+        return value
 
 
 class UserResponse(UserBase):
-    """Model for user response."""
-
     id: str
     is_active: bool
     is_admin: bool
@@ -39,31 +44,26 @@ class UserResponse(UserBase):
 
 
 class Token(BaseModel):
-    """Model for authentication tokens."""
-
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
 
 
-class TokenPayload(BaseModel):
-    """Model for token payload."""
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=20, max_length=4096)
 
+
+class TokenPayload(BaseModel):
     sub: str
     exp: int
     type: str
 
 
-# Document models
 class DocumentBase(BaseModel):
-    """Base document model."""
-
     filename: str
 
 
 class DocumentUploadResponse(DocumentBase):
-    """Model for document upload response."""
-
     id: str
     status: str
     message: str
@@ -73,8 +73,6 @@ class DocumentUploadResponse(DocumentBase):
 
 
 class DocumentResponse(DocumentBase):
-    """Model for document response."""
-
     id: str
     user_id: str
     file_type: str
@@ -89,54 +87,41 @@ class DocumentResponse(DocumentBase):
 
 
 class DocumentStatus(BaseModel):
-    """Model for document processing status."""
-
     id: str
     status: str
     chunk_count: Optional[int] = None
     error_message: Optional[str] = None
 
 
-# Chat models
 class MessageBase(BaseModel):
-    """Base message model."""
-
     content: str
 
 
 class MessageCreate(MessageBase):
-    """Model for creating a new message."""
-
     conversation_id: Optional[str] = None
 
 
 class MessageResponse(MessageBase):
-    """Model for message response."""
-
     id: str
     conversation_id: str
     role: str
-    sources: Optional[list[dict]]
+    sources: Optional[list[dict]] = None
+    status: str = "complete"
+    error_message: Optional[str] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
 
 
 class ConversationBase(BaseModel):
-    """Base conversation model."""
-
-    title: Optional[str] = None
+    title: Optional[str] = Field(default=None, max_length=500)
 
 
 class ConversationCreate(ConversationBase):
-    """Model for creating a new conversation."""
-
     pass
 
 
 class ConversationResponse(ConversationBase):
-    """Model for conversation response."""
-
     id: str
     user_id: str
     created_at: datetime
@@ -146,60 +131,63 @@ class ConversationResponse(ConversationBase):
 
 
 class ChatRequest(BaseModel):
-    """Model for chat request."""
+    message: str = Field(..., min_length=1, max_length=10_000)
+    conversation_id: Optional[str] = Field(default=None, max_length=36)
+    document_ids: Optional[list[str]] = Field(default=None, max_length=100)
 
-    message: str = Field(..., min_length=1, max_length=10000)
-    conversation_id: Optional[str] = None
-    document_ids: Optional[list[str]] = None
+    @field_validator("message")
+    @classmethod
+    def strip_message(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Message cannot be blank")
+        return stripped
+
+    @field_validator("document_ids")
+    @classmethod
+    def validate_document_ids(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+        if value is None:
+            return None
+        if any(len(item) > 36 for item in value):
+            raise ValueError("Document IDs must be at most 36 characters")
+        return list(dict.fromkeys(value))
 
 
 class ChatResponse(BaseModel):
-    """Model for chat response."""
-
     message: str
     conversation_id: str
     sources: list[dict]
 
 
-# API Key models
 class APIKeyCreate(BaseModel):
-    """Model for creating an API key."""
-
-    name: Optional[str] = None
-    expires_in_days: Optional[int] = Field(None, ge=1, le=365)
+    name: Optional[str] = Field(default=None, max_length=255)
+    expires_in_days: Optional[int] = Field(default=None, ge=1, le=365)
 
 
 class APIKeyResponse(BaseModel):
-    """Model for API key response."""
-
     id: str
     name: Optional[str]
-    key: str  # Only shown once upon creation
+    last_used_at: Optional[datetime]
     created_at: datetime
     expires_at: Optional[datetime]
 
     model_config = ConfigDict(from_attributes=True)
 
 
-# Health check models
-class HealthCheck(BaseModel):
-    """Model for health check response."""
+class APIKeyCreated(APIKeyResponse):
+    key: str
 
+
+class HealthCheck(BaseModel):
     status: str
-    version: str
     timestamp: datetime
 
 
-# Error models
 class ErrorDetail(BaseModel):
-    """Model for error details."""
-
     code: str
     message: str
     details: Optional[dict] = None
 
 
 class ErrorResponse(BaseModel):
-    """Model for error response."""
-
     error: ErrorDetail

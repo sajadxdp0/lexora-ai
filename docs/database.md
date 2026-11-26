@@ -1,9 +1,25 @@
-# Lexora AI database
+# Lexora database
 
-Source: `app/schemas/database.py`, `app/config.py`.
+## Relational data
 
-* Engine: `postgresql+asyncpg` in production (`DATABASE_URL`), `pool_size=20, max_overflow=10, pool_pre_ping=True`; SQLite in-memory for tests via dependency override.
-* Tables: `users`, `documents`, `conversations`, `messages`, `api_keys`. PKs `String(36)` UUIDs, FKs `ondelete=CASCADE`, `JSON` for `vector_ids/sources/metadata`.
-* Init: `Base.metadata.create_all` at startup — no migrations at runtime. `alembic==1.13.1` is a dependency but `alembic/` is missing; `alembic upgrade head` cannot run (see README limitations).
-* Vector data (not in SQL): per-user FAISS `IndexFlatL2` at `FAISS_INDEX_PATH/<user_id>/index.faiss + metadata.json` (embeddings stored alongside metadata to avoid re-embed on rebuild). FAISS rebuilds on deletion; high-churn should move to deletion-friendly vector DB.
-* Cache (Redis): retrieval cache TTL 1h, keys include user/query-hash/filter to prevent leakage.
+PostgreSQL stores users, documents, conversations, messages, and API keys through async SQLAlchemy. Production pooling defaults to 20 connections plus 10 overflow with pre-ping enabled. Tests use in-memory SQLite.
+
+UUID primary keys and cascading foreign keys enforce ownership relationships. JSON columns store document metadata, vector IDs, and message sources. Message rows include completion status and safe error metadata.
+
+## Migrations
+
+Alembic is the only runtime schema path:
+
+```bash
+uv run alembic upgrade head
+uv run alembic check
+```
+
+Revision `0001_initial` represents the previous `create_all` schema. Revision `0002_product_hardening` adds message state, query indexes, and API-key hash constraints. Existing development databases can be stamped to `0001_initial` only after verifying that their schema matches; see [DEPLOYMENT.md](../DEPLOYMENT.md).
+
+## Files and vectors
+
+Uploaded files live under `UPLOAD_DIR`. Per-user FAISS snapshots live under `FAISS_INDEX_PATH/<user-id>/` with locked, atomic, versioned index and metadata files. Legacy `index.faiss` and `metadata.json` snapshots remain readable.
+
+Back up PostgreSQL, uploads, and FAISS snapshots as one consistent set. FAISS is single-node; migrate to pgvector before deploying independent API/worker hosts.
+

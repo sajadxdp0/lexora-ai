@@ -1,3 +1,3 @@
-"""Lexora AI - Enterprise Knowledge Intelligence Platform"""
+"""Lexora AI — private document intelligence."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

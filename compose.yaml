@@ -1,0 +1,91 @@
+name: lexora
+
+x-app-environment: &app-environment
+  ENVIRONMENT: ${ENVIRONMENT:-development}
+  SECRET_KEY: ${SECRET_KEY:?required}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:?required}
+  OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+  DATABASE_URL: postgresql+asyncpg://lexora:${POSTGRES_PASSWORD:?required}@postgres:5432/lexora
+  REDIS_URL: redis://:${REDIS_PASSWORD:?required}@redis:6379/0
+  CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?required}@redis:6379/1
+  CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?required}@redis:6379/2
+  DOCUMENT_PROCESSING_MODE: background
+  UPLOAD_DIR: /app/uploads
+  FAISS_INDEX_PATH: /app/data/faiss
+  RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
+  TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:8000}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_FORMAT: ${LOG_FORMAT:-json}
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: lexora
+      POSTGRES_USER: lexora
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lexora -d lexora"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?required}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment: *app-environment
+    ports:
+      - "8000:8000"
+    volumes:
+      - lexora_uploads:/app/uploads
+      - lexora_vectors:/app/data/faiss
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  celery-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info"]
+    environment: *app-environment
+    volumes:
+      - lexora_uploads:/app/uploads
+      - lexora_vectors:/app/data/faiss
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  lexora_uploads:
+  lexora_vectors:

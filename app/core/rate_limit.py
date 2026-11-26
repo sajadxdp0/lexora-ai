@@ -1,58 +1,96 @@
-"""Fixed-window rate limiting for /api/v1.
-
-Single-replica in-memory buckets (client IP + path prefix). This intentionally
-trades multi-replica exactness for zero new dependencies — Redis-backed sliding
-windows are the documented next step when the app runs behind >1 replica.
-
-429 responses include Retry-After so well-behaved clients back off.
-"""
+"""Redis-backed fixed-window rate limiting for /api/v1."""
 
 from __future__ import annotations
 
-import time
-from collections import defaultdict
+from ipaddress import ip_address
+from typing import Awaitable, Callable
 
-from fastapi import Request
+from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
-_buckets: dict[str, list[float]] = defaultdict(list)
+from app.config import get_settings
+from app.core.exceptions import ServiceUnavailableError
+from app.core.logging import get_logger
+from app.services.cache_service import CacheService, get_cache_service
+
+settings = get_settings()
+logger = get_logger(__name__)
+WINDOW_SECONDS = 60
+_ROUTE_CATEGORIES = frozenset({"auth", "api-keys", "documents", "chat"})
+
+
+def _trusted_proxy(host: str) -> bool:
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return False
+    for trusted in settings.trusted_proxy_ips:
+        try:
+            if address == ip_address(trusted):
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def _client_key(request: Request) -> str:
-    """Resolve the client identifier from proxy headers or the socket."""
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    """Use forwarding headers only behind an explicitly trusted immediate peer."""
+    peer = request.client.host if request.client else "unknown"
+    if not _trusted_proxy(peer):
+        return peer
+
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    addresses = [part.strip() for part in forwarded.split(",") if part.strip()]
+    # Walk from the immediate peer outward, skipping trusted proxy hops. This
+    # prevents a client from spoofing the leftmost X-Forwarded-For entry.
+    for host in reversed(addresses):
+        try:
+            ip_address(host)
+        except ValueError:
+            continue
+        if not _trusted_proxy(host):
+            return host
+    return addresses[0] if addresses else peer
 
 
-def is_allowed(key: str, limit_per_minute: int, now: float | None = None) -> bool:
-    """Record a hit for a fixed 60-second window and report whether it fits."""
-    now = time.time() if now is None else now
-    window_start = now - 60.0
-    hits = [t for t in _buckets[key] if t > window_start]
-    if len(hits) >= limit_per_minute:
-        _buckets[key] = hits
-        return False
-    hits.append(now)
-    _buckets[key] = hits
-    return True
+def _route_category(path: str) -> str:
+    parts = path.strip("/").split("/")
+    if len(parts) >= 3 and parts[:2] == ["api", "v1"]:
+        category = parts[2]
+        return category if category in _ROUTE_CATEGORIES else "other"
+    return "root"
 
 
-def reset() -> None:
-    """Test hook: clear all buckets."""
-    _buckets.clear()
-
-
-async def rate_limit_middleware(request: Request, call_next, limit_per_minute: int):
-    """Apply only to /api/v1 (health/ready/metrics/docs stay unlimited)."""
+async def rate_limit_middleware(
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]],
+    limit_per_minute: int,
+) -> Response:
+    """Rate-limit API requests by client and route category using Redis."""
     if not request.url.path.startswith("/api/v1"):
         return await call_next(request)
-    key = f"{_client_key(request)}"
-    if not is_allowed(key, limit_per_minute):
+
+    category = _route_category(request.url.path)
+    try:
+        cache: CacheService = await get_cache_service()
+        key = f"rate_limit:{_client_key(request)}:{category}"
+        count, ttl = await cache.increment_window(key, WINDOW_SECONDS)
+    except ServiceUnavailableError:
+        logger.warning("rate_limit_unavailable", category=category)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": {
+                    "code": "ServiceUnavailableError",
+                    "message": "Rate limiting service is unavailable",
+                }
+            },
+        )
+
+    if count > limit_per_minute:
         return JSONResponse(
             status_code=429,
             content={"error": {"code": "RateLimited", "message": "Rate limit exceeded"}},
-            headers={"Retry-After": "60"},
+            headers={"Retry-After": str(ttl)},
         )
     return await call_next(request)

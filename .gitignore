@@ -20,11 +20,14 @@ wheels/
 .installed.cfg
 *.egg
 
-# Virtual environments
+# Virtual environments and tool caches
 venv/
 ENV/
 env/
-.venv
+.venv/
+.mypy_cache/
+.ruff_cache/
+.tox/
 
 # IDE
 .vscode/
@@ -36,23 +39,22 @@ env/
 # Environment
 .env
 .env.local
+.env.*.local
 
-# Data
+# Runtime data
 data/
 uploads/
 *.faiss
-*.json
-
-# Logs
 *.log
 logs/
 
-# Testing
+# Test and coverage output
 .coverage
+.coverage.*
 htmlcov/
 .pytest_cache/
-.tox/
 
 # OS
 .DS_Store
 Thumbs.db
+

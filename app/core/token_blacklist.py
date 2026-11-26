@@ -11,11 +11,23 @@ def blacklist_key(token_id: str) -> str:
 
 
 async def is_token_blacklisted(token_id: str | None) -> bool:
-    """Return whether a token id has been revoked."""
+    """Check revocation strictly; Redis failures propagate as 503 errors."""
     if not token_id:
         return False
     cache = await get_cache_service()
     return await cache.exists(blacklist_key(token_id))
+
+
+async def claim_token(token_id: str | None, ttl_seconds: int) -> bool:
+    """Atomically claim a token id, returning False if it was already used."""
+    if not token_id or ttl_seconds <= 0:
+        return False
+    cache = await get_cache_service()
+    return await cache.set_if_absent(
+        blacklist_key(token_id),
+        {"revoked": True},
+        expire=ttl_seconds,
+    )
 
 
 async def blacklist_token(
@@ -23,16 +35,16 @@ async def blacklist_token(
     ttl_seconds: int,
     **extra: object,
 ) -> bool:
-    """Revoke a token id for its remaining lifetime; return whether it was stored.
-
-    A missing id or a non-positive TTL is a no-op, matching the previous
-    per-endpoint guards that skipped cache writes in those cases.
-    """
+    """Ensure a token is revoked and return whether revocation is stored."""
     if not token_id or ttl_seconds <= 0:
         return False
     cache = await get_cache_service()
-    return await cache.set(
+    stored = await cache.set_if_absent(
         blacklist_key(token_id),
         {"revoked": True, **extra},
         expire=ttl_seconds,
     )
+    if stored:
+        return True
+    # A concurrent or previous logout may already have stored the revocation.
+    return await cache.exists(blacklist_key(token_id))

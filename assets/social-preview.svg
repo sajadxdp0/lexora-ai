@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">Lexora — Document Intelligence</title>
+  <desc id="desc">Lexora product preview: grounded document Q&amp;A with citations and streaming.</desc>
+  <defs>
+    <linearGradient id="glow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4f46e5" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#06b6d4" stop-opacity="0.12"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="640" fill="#0f172a"/>
+  <circle cx="1110" cy="70" r="360" fill="url(#glow)"/>
+  <circle cx="80" cy="610" r="250" fill="#4f46e5" opacity="0.10"/>
+  <rect x="88" y="92" width="152" height="152" rx="40" fill="#111827" stroke="#334155" stroke-width="2"/>
+  <path d="M128 132h16v72h52v16h-68z" fill="#ffffff"/>
+  <path d="M199 110l6 16 16 6-16 6-6 16-6-16-16-6 16-6z" fill="#67e8f9"/>
+  <text x="286" y="184" fill="#ffffff" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="82" font-weight="700" letter-spacing="-3">Lexora</text>
+  <text x="290" y="226" fill="#67e8f9" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="19" font-weight="600" letter-spacing="5">DOCUMENT INTELLIGENCE</text>
+  <text x="88" y="340" fill="#ffffff" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="46" font-weight="650">Grounded answers. Traceable sources.</text>
+  <text x="90" y="396" fill="#94a3b8" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="26">A self-hostable document Q&amp;A API with streaming and citations.</text>
+  <g font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="21" font-weight="600">
+    <rect x="88" y="464" width="176" height="54" rx="27" fill="#1e293b" stroke="#334155"/>
+    <text x="122" y="498" fill="#e2e8f0">FastAPI</text>
+    <rect x="282" y="464" width="194" height="54" rx="27" fill="#1e293b" stroke="#334155"/>
+    <text x="316" y="498" fill="#e2e8f0">PostgreSQL</text>
+    <rect x="494" y="464" width="150" height="54" rx="27" fill="#1e293b" stroke="#334155"/>
+    <text x="535" y="498" fill="#e2e8f0">Redis</text>
+    <rect x="662" y="464" width="158" height="54" rx="27" fill="#1e293b" stroke="#334155"/>
+    <text x="704" y="498" fill="#e2e8f0">Celery</text>
+    <rect x="838" y="464" width="144" height="54" rx="27" fill="#1e293b" stroke="#334155"/>
+    <text x="881" y="498" fill="#e2e8f0">FAISS</text>
+    <rect x="1000" y="464" width="190" height="54" rx="27" fill="#1e293b" stroke="#334155"/>
+    <text x="1036" y="498" fill="#e2e8f0">OpenAI</text>
+  </g>
+  <text x="90" y="586" fill="#64748b" font-family="Inter, ui-sans-serif, system-ui, sans-serif" font-size="20">github.com/sajadxdp0/lexora-ai</text>
+</svg>

@@ -1,21 +1,76 @@
+[build-system]
+requires = ["setuptools>=80", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lexora-ai"
+version = "1.1.0"
+description = "Private document question-answering API with grounded citations"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "MIT"
+authors = [{ name = "Lexora contributors" }]
+keywords = ["rag", "fastapi", "document-qa", "citations", "openai"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+  "fastapi==0.165.0",
+  "uvicorn[standard]==0.54.0",
+  "python-multipart==0.0.34",
+  "sqlalchemy[asyncio]==2.1.9",
+  "asyncpg==0.32.0",
+  "psycopg2-binary==2.9.13",
+  "alembic==1.20.1",
+  "bcrypt==5.0.0",
+  "pyjwt==2.15.1",
+  "openai==3.59.0",
+  "faiss-cpu==1.16.0",
+  "pypdf==7.1.1",
+  "python-docx==1.2.0",
+  "redis==8.2.0",
+  "celery==5.7.0",
+  "httpx==0.28.1",
+  "structlog==26.1.0",
+  "prometheus-client==0.26.0",
+  "python-dotenv==1.2.4",
+  "pydantic==2.14.4",
+  "pydantic-settings==2.16.3",
+  "email-validator==2.4.0",
+  "aiofiles==25.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==9.2.0",
+  "pytest-asyncio==1.5.0",
+  "pytest-cov==7.1.0",
+  "pytest-mock==3.17.0",
+  "aiosqlite==0.22.1",
+  "fakeredis[lua]==2.41.0",
+  "black==26.10.1",
+  "isort==9.0.2",
+  "flake8==7.5.0",
+  "mypy==2.4.1",
+  "types-aiofiles==25.1.0.20261107",
+  "pre-commit==4.7.0",
+]
+
+[project.scripts]
+lexora = "app.main:run"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
+
 [tool.black]
 line-length = 100
-target-version = ['py311']
+target-version = ["py311"]
 include = '\.pyi?$'
-extend-exclude = '''
-/(
-  # directories
-  \.eggs
-  | \.git
-  | \.hg
-  | \.mypy_cache
-  | \.tox
-  | \.venv
-  | build
-  | dist
-  | alembic
-)/
-'''
+extend-exclude = '/(\.git|\.venv|build|dist|migrations)/'
 
 [tool.isort]
 profile = "black"
@@ -32,11 +87,25 @@ python_files = "test_*.py"
 python_classes = "Test*"
 python_functions = "test_*"
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 addopts = "-v --tb=short --cov=app --cov-report=term-missing"
 
 [tool.mypy]
 python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
+warn_unused_ignores = true
+check_untyped_defs = true
 disallow_untyped_defs = false
+no_implicit_optional = true
 ignore_missing_imports = true
+
+[tool.coverage.run]
+branch = true
+source = ["app"]
+omit = ["tests/*", "migrations/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+

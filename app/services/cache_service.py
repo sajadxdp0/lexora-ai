@@ -6,170 +6,162 @@ from typing import Any, Optional
 import redis.asyncio as redis
 
 from app.config import get_settings
+from app.core.exceptions import ServiceUnavailableError
 from app.core.logging import get_logger
 
 settings = get_settings()
 logger = get_logger(__name__)
 
+_INCREMENT_WINDOW_SCRIPT = """
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+    redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+local ttl = redis.call('TTL', KEYS[1])
+return {count, ttl}
+"""
+
 
 class CacheService:
-    """
-    Redis-based caching service.
+    """Redis cache with soft retrieval and strict revocation primitives."""
 
-    Features:
-    - Async operations
-    - JSON serialization
-    - TTL support
-    - Connection pooling
-
-    Design decision: Use Redis for caching queries and responses.
-    """
-
-    def __init__(self):
+    def __init__(self) -> None:
         self.redis: Optional[redis.Redis] = None
 
     async def connect(self) -> None:
-        """Initialize Redis connection."""
-        if self.redis is None:
-            try:
-                self.redis = redis.from_url(
-                    settings.redis_url,
-                    encoding="utf-8",
-                    decode_responses=True,
-                )
-                # Test the connection
-                await self.redis.ping()
-                logger.info("redis_connected")
-            except Exception as e:
-                logger.warning("redis_connection_failed", error=str(e))
-                self.redis = None
+        """Connect to Redis, raising when the service is unavailable."""
+        if self.redis is not None:
+            return
+        client = None
+        try:
+            client = redis.from_url(
+                settings.redis_url,
+                encoding="utf-8",
+                decode_responses=True,
+            )
+            await client.ping()
+        except Exception as exc:
+            self.redis = None
+            if client is not None:
+                try:
+                    await client.aclose()
+                except Exception:
+                    pass
+            logger.warning("redis_connection_failed", error=str(exc))
+            raise ServiceUnavailableError("Redis is unavailable") from exc
+        self.redis = client
+        logger.info("redis_connected")
 
     async def disconnect(self) -> None:
-        """Close Redis connection."""
-        if self.redis:
-            await self.redis.close()
+        """Close the Redis connection."""
+        if self.redis is not None:
+            await self.redis.aclose()
             self.redis = None
             logger.info("redis_disconnected")
 
-    async def _ensure_connected(self) -> None:
-        """Lazily open the connection on first use."""
-        if not self.redis:
+    async def _ensure_connected(self) -> redis.Redis:
+        if self.redis is None:
             await self.connect()
+        assert self.redis is not None
+        return self.redis
 
     async def get(self, key: str) -> Optional[dict]:
-        """
-        Get value from cache.
-
-        Args:
-            key: Cache key
-
-        Returns:
-            Cached value or None
-        """
-        await self._ensure_connected()
-
+        """Retrieve a cached JSON value; cache failures are non-fatal."""
         try:
-            value = await self.redis.get(key)
-            if value:
-                return json.loads(value)
-        except Exception as e:
-            logger.warning("cache_get_error", key=key, error=str(e))
+            client = await self._ensure_connected()
+            value = await client.get(key)
+            if not value:
+                return None
+            loaded = json.loads(value)
+            return loaded if isinstance(loaded, dict) else None
+        except Exception as exc:
+            logger.warning("cache_get_error", key=key, error=str(exc))
+            return None
 
-        return None
-
-    async def set(
-        self,
-        key: str,
-        value: Any,
-        expire: Optional[int] = None,
-    ) -> bool:
-        """
-        Set value in cache.
-
-        Args:
-            key: Cache key
-            value: Value to cache
-            expire: TTL in seconds
-
-        Returns:
-            True if successful
-        """
-        await self._ensure_connected()
-
+    async def set(self, key: str, value: Any, expire: Optional[int] = None) -> bool:
+        """Store a JSON value; report cache write failures without raising."""
         try:
+            client = await self._ensure_connected()
             serialized = json.dumps(value)
             if expire:
-                await self.redis.setex(key, expire, serialized)
+                await client.setex(key, expire, serialized)
             else:
-                await self.redis.set(key, serialized)
+                await client.set(key, serialized)
             return True
-        except Exception as e:
-            logger.warning("cache_set_error", key=key, error=str(e))
+        except Exception as exc:
+            logger.warning("cache_set_error", key=key, error=str(exc))
             return False
 
-    async def delete(self, key: str) -> bool:
-        """
-        Delete value from cache.
-
-        Args:
-            key: Cache key
-
-        Returns:
-            True if successful
-        """
-        await self._ensure_connected()
-
+    async def set_if_absent(self, key: str, value: Any, expire: int) -> bool:
+        """Atomically store a value only if absent, raising on Redis failure."""
+        client = await self._ensure_connected()
         try:
-            await self.redis.delete(key)
+            result = await client.set(key, json.dumps(value), nx=True, ex=expire)
+            return result is True
+        except Exception as exc:
+            logger.warning("cache_set_if_absent_error", key=key, error=str(exc))
+            raise ServiceUnavailableError("Redis is unavailable") from exc
+
+    async def delete(self, key: str) -> bool:
+        """Delete a cached value; cache failures are non-fatal."""
+        try:
+            client = await self._ensure_connected()
+            await client.delete(key)
             return True
-        except Exception as e:
-            logger.warning("cache_delete_error", key=key, error=str(e))
+        except Exception as exc:
+            logger.warning("cache_delete_error", key=key, error=str(exc))
             return False
 
     async def exists(self, key: str) -> bool:
-        """Check if key exists in cache."""
-        await self._ensure_connected()
-
+        """Check existence strictly so revocation fails closed."""
+        client = await self._ensure_connected()
         try:
-            return await self.redis.exists(key) > 0
-        except Exception as e:
-            logger.warning("cache_exists_error", key=key, error=str(e))
-            return False
+            return await client.exists(key) > 0
+        except Exception as exc:
+            logger.warning("cache_exists_error", key=key, error=str(exc))
+            raise ServiceUnavailableError("Redis is unavailable") from exc
 
     async def increment(self, key: str, amount: int = 1) -> Optional[int]:
-        """Increment a counter in cache."""
-        await self._ensure_connected()
-
+        """Increment a soft cache counter."""
         try:
-            return await self.redis.incrby(key, amount)
-        except Exception as e:
-            logger.warning("cache_increment_error", key=key, error=str(e))
+            client = await self._ensure_connected()
+            return int(await client.incrby(key, amount))
+        except Exception as exc:
+            logger.warning("cache_increment_error", key=key, error=str(exc))
             return None
 
-    async def expire(self, key: str, seconds: int) -> bool:
-        """Set TTL on a key."""
-        await self._ensure_connected()
-
+    async def increment_window(self, key: str, window_seconds: int = 60) -> tuple[int, int]:
+        """Atomically increment a fixed-window counter and return count/TTL."""
+        client = await self._ensure_connected()
         try:
-            return await self.redis.expire(key, seconds)
-        except Exception as e:
-            logger.warning("cache_expire_error", key=key, error=str(e))
+            count, ttl = await client.eval(
+                _INCREMENT_WINDOW_SCRIPT,
+                1,
+                key,
+                window_seconds,
+            )
+            return int(count), max(int(ttl), 1)
+        except Exception as exc:
+            logger.warning("cache_increment_window_error", key=key, error=str(exc))
+            raise ServiceUnavailableError("Redis is unavailable") from exc
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        """Set a key TTL; cache failures are non-fatal."""
+        try:
+            client = await self._ensure_connected()
+            return bool(await client.expire(key, seconds))
+        except Exception as exc:
+            logger.warning("cache_expire_error", key=key, error=str(exc))
             return False
 
     async def flush_pattern(self, pattern: str) -> int:
-        """Delete all keys matching a pattern."""
-        await self._ensure_connected()
-
+        """Delete matching cache keys; failures are non-fatal."""
         try:
-            keys = []
-            async for key in self.redis.scan_iter(match=pattern):
-                keys.append(key)
-
-            if keys:
-                return await self.redis.delete(*keys)
-            return 0
-        except Exception as e:
-            logger.warning("cache_flush_error", pattern=pattern, error=str(e))
+            client = await self._ensure_connected()
+            keys = [key async for key in client.scan_iter(match=pattern)]
+            return int(await client.delete(*keys)) if keys else 0
+        except Exception as exc:
+            logger.warning("cache_flush_error", pattern=pattern, error=str(exc))
             return 0
 
 
@@ -177,6 +169,6 @@ cache_service = CacheService()
 
 
 async def get_cache_service() -> CacheService:
-    """Get cache service instance."""
+    """Return the shared cache after ensuring Redis is reachable."""
     await cache_service.connect()
     return cache_service

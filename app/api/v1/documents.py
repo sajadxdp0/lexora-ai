@@ -1,58 +1,46 @@
-"""Document endpoints."""
+"""Document endpoints with bounded streaming uploads."""
 
 from typing import List
 
-from fastapi import APIRouter, File, UploadFile, status
+from fastapi import APIRouter, File, Query, UploadFile, status
 
 from app.config import get_settings
-from app.core.exceptions import ValidationError
-from app.core.logging import get_logger
 from app.deps import CurrentUser, DBSession
 from app.models.user import DocumentResponse, DocumentStatus, DocumentUploadResponse
 from app.schemas.database import Document
 
 settings = get_settings()
-logger = get_logger(__name__)
 
 router = APIRouter()
 
 
-@router.post(
-    "",
-    response_model=DocumentUploadResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+@router.post("", response_model=DocumentUploadResponse, status_code=status.HTTP_201_CREATED)
 async def upload_document(
     db: DBSession,
     current_user: CurrentUser,
     file: UploadFile = File(...),
 ) -> DocumentUploadResponse:
-    """
-    Upload and process a document.
-
-    Supports PDF, TXT, MD, and DOCX files.
-    Processing is done asynchronously.
-    """
+    """Stream a PDF, TXT, MD, or DOCX upload for inline or background processing."""
     from app.services.document_service import get_document_service
 
-    content = await file.read()
+    try:
+        doc_service = get_document_service(db, current_user)
+        document = await doc_service.upload_document_stream(file, file.filename or "")
+    finally:
+        await file.close()
 
-    if not content:
-        raise ValidationError("Empty file. Please upload a valid document.")
-
-    if len(content) > settings.max_file_size:
-        raise ValidationError(
-            f"File too large. Maximum size: {settings.max_file_size / 1024 / 1024}MB"
-        )
-
-    doc_service = get_document_service(db, current_user)
-    document = await doc_service.upload_document(content, file.filename)
+    if settings.document_processing_mode == "background":
+        message = "Document uploaded successfully. Processing in background."
+    elif document.status == "completed":
+        message = "Document uploaded and processed successfully inline."
+    else:
+        message = "Document uploaded, but inline processing failed."
 
     return DocumentUploadResponse(
         id=document.id,
         filename=document.filename,
         status=document.status,
-        message="Document uploaded successfully. Processing in background.",
+        message=message,
         created_at=document.created_at,
     )
 
@@ -61,15 +49,14 @@ async def upload_document(
 async def list_documents(
     db: DBSession,
     current_user: CurrentUser,
-    skip: int = 0,
-    limit: int = 20,
+    skip: int = Query(default=0, ge=0, le=100_000),
+    limit: int = Query(default=20, ge=1, le=100),
 ) -> List[Document]:
-    """List user's documents."""
+    """List a constrained page of user documents."""
     from app.services.document_service import get_document_service
 
     doc_service = get_document_service(db, current_user)
-    documents = await doc_service.list_documents(skip=skip, limit=limit)
-    return documents
+    return await doc_service.list_documents(skip=skip, limit=limit)
 
 
 @router.get("/{document_id}", response_model=DocumentResponse)
@@ -81,8 +68,7 @@ async def get_document(
     """Get document details."""
     from app.services.document_service import get_document_service
 
-    doc_service = get_document_service(db, current_user)
-    return await doc_service.get_document(document_id)
+    return await get_document_service(db, current_user).get_document(document_id)
 
 
 @router.get("/{document_id}/status", response_model=DocumentStatus)
@@ -94,8 +80,7 @@ async def get_document_status(
     """Get document processing status."""
     from app.services.document_service import get_document_service
 
-    doc_service = get_document_service(db, current_user)
-    document = await doc_service.get_document(document_id)
+    document = await get_document_service(db, current_user).get_document(document_id)
     return DocumentStatus(
         id=document.id,
         status=document.status,
@@ -110,8 +95,7 @@ async def delete_document(
     db: DBSession,
     current_user: CurrentUser,
 ) -> None:
-    """Delete a document and its vectors."""
+    """Delete a document and its durable vectors."""
     from app.services.document_service import get_document_service
 
-    doc_service = get_document_service(db, current_user)
-    await doc_service.delete_document(document_id)
+    await get_document_service(db, current_user).delete_document(document_id)

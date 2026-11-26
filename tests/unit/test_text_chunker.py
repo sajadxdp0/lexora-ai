@@ -1,73 +1,84 @@
-"""Unit tests for text chunker."""
+"""Tests for bounded, boundary-aware chunking with real overlap."""
+
+import pytest
 
 from app.utils.text_chunker import SemanticChunker, TextChunker
 
 
 class TestTextChunker:
-    """Tests for TextChunker class."""
-
     def test_chunk_empty_text(self):
-        """Test chunking empty text."""
-        chunker = TextChunker(chunk_size=100)
-        result = chunker.chunk_text("")
-        assert result == []
+        assert TextChunker(chunk_size=100, chunk_overlap=0).chunk_text("") == []
 
     def test_chunk_text_shorter_than_chunk_size(self):
-        """Test text shorter than chunk size."""
-        chunker = TextChunker(chunk_size=100)
+        chunker = TextChunker(chunk_size=100, chunk_overlap=0)
         text = "This is a short text."
-        result = chunker.chunk_text(text)
-        assert len(result) == 1
-        assert result[0] == text
+        assert chunker.chunk_text(text) == [text]
 
-    def test_chunk_text_by_sentences(self):
-        """Test chunking text by sentences."""
-        chunker = TextChunker(chunk_size=50)
-        text = "This is the first sentence. This is the second sentence."
-        result = chunker.chunk_text(text)
-        assert len(result) > 0
+    def test_chunk_text_prefers_sentence_boundaries(self):
+        chunker = TextChunker(chunk_size=20, chunk_overlap=0)
+        text = "First sentence. Second sentence. Third sentence."
+        chunks = chunker.chunk_text(text)
+        assert chunks == ["First sentence.", "Second sentence.", "Third sentence."]
 
-    def test_chunk_text_preserves_words(self):
-        """Test that chunks preserve complete words."""
-        chunker = TextChunker(chunk_size=10)
-        text = "Hello world test"
-        result = chunker.chunk_text(text)
+    def test_chunk_text_preserves_words_when_no_overlap_is_requested(self):
+        chunker = TextChunker(chunk_size=10, chunk_overlap=0)
+        chunks = chunker.chunk_text("Hello world test")
+        assert " ".join(chunks) == "Hello world test"
+        assert all(len(chunk) <= 10 for chunk in chunks)
 
-        for chunk in result:
-            words = chunk.split()
-            for word in words:
-                assert len(word) <= 10
+    def test_chunk_text_carries_exact_character_overlap(self):
+        chunker = TextChunker(chunk_size=10, chunk_overlap=3, separators=[""])
+        chunks = chunker.chunk_text("abcdefghijklmnopqrstuvwxyz")
+        assert chunks == ["abcdefghij", "hijklmnopq", "opqrstuvwx", "vwxyz"]
+        for previous, current in zip(chunks, chunks[1:]):
+            assert current.startswith(previous[-3:])
 
-    def test_chunk_by_paragraphs(self):
-        """Test paragraph-based chunking."""
-        chunker = TextChunker(chunk_size=100)
+    def test_long_words_are_hard_split_without_exceeding_limit(self):
+        chunker = TextChunker(chunk_size=5, chunk_overlap=2, separators=[""])
+        chunks = chunker.chunk_text("abcdefghij")
+        assert chunks == ["abcde", "defgh", "ghij"]
+        assert all(len(chunk) <= 5 for chunk in chunks)
+
+    def test_chunk_by_paragraphs_preserves_boundaries_and_limits(self):
+        chunker = TextChunker(chunk_size=20, chunk_overlap=0)
         text = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph."
-        result = chunker.chunk_by_paragraphs(text)
+        chunks = chunker.chunk_by_paragraphs(text)
+        assert chunks[0] == "First paragraph."
+        assert all(len(chunk) <= 20 for chunk in chunks)
 
-        assert len(result) > 0
-        for chunk in result:
-            assert len(chunk) <= 100
+    @pytest.mark.parametrize("chunk_size", [0, -1, True, 1.5])
+    def test_invalid_chunk_size_is_rejected(self, chunk_size):
+        with pytest.raises(ValueError, match="chunk_size"):
+            TextChunker(chunk_size=chunk_size, chunk_overlap=0)
+
+    @pytest.mark.parametrize("chunk_overlap", [-1, 10, 11, True, 1.5])
+    def test_invalid_chunk_overlap_is_rejected(self, chunk_overlap):
+        with pytest.raises(ValueError, match="chunk_overlap"):
+            TextChunker(chunk_size=10, chunk_overlap=chunk_overlap)
 
 
 class TestSemanticChunker:
-    """Tests for SemanticChunker class."""
-
     def test_semantic_chunking(self):
-        """Test semantic chunking maintains sentence boundaries."""
-        chunker = SemanticChunker(chunk_size=100, min_sentences=2)
+        chunker = SemanticChunker(chunk_size=100, chunk_overlap=0, min_sentences=2)
         text = (
-            "This is the first sentence. This is the second sentence. This is the third sentence."
+            "This is the first sentence. This is the second sentence. "
+            "This is the third sentence."
         )
-        result = chunker.chunk_text(text)
-
-        assert len(result) > 0
+        assert chunker.chunk_text(text)
 
     def test_semantic_chunking_complete_thoughts(self):
-        """Test that chunks form complete thoughts."""
-        chunker = SemanticChunker(chunk_size=50, min_sentences=1)
+        chunker = SemanticChunker(chunk_size=50, chunk_overlap=0, min_sentences=1)
         text = "Hello world. How are you?"
-        result = chunker.chunk_text(text)
+        chunks = chunker.chunk_text(text)
+        assert chunks == [text]
+        assert chunks[0].endswith("?")
 
-        for chunk in result:
-            if len(chunk) > 10:
-                assert chunk.endswith((".", "!", "?"))
+    def test_semantic_chunker_enforces_size_for_long_sentences(self):
+        chunker = SemanticChunker(chunk_size=12, chunk_overlap=3, min_sentences=1)
+        chunks = chunker.chunk_text("Averylongsentencewithoutspaces.")
+        assert all(len(chunk) <= 12 for chunk in chunks)
+        assert len(chunks) > 1
+
+    def test_invalid_min_sentences_is_rejected(self):
+        with pytest.raises(ValueError, match="min_sentences"):
+            SemanticChunker(chunk_size=20, chunk_overlap=2, min_sentences=0)

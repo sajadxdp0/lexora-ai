@@ -1,225 +1,134 @@
-# Lexora AI - Deployment Guide
+# Lexora deployment guide
 
-## Prerequisites
+## Docker Compose
 
-- Docker & Docker Compose
-- AWS/GCP account
-- OpenAI API key
-
-## Local Development
+Requirements: Docker with Compose v2 and an OpenAI API key.
 
 ```bash
-# Clone the repository
-git clone https://github.com/your-org/lexora-ai.git
+git clone https://github.com/sajadxdp0/lexora-ai.git
 cd lexora-ai
-
-# Copy environment variables
 cp .env.example .env
-
-# Start services
-docker-compose -f docker/docker-compose.yml up -d
-
-# Run database migrations
-docker-compose exec app alembic upgrade head
-
-# Access the application
-open http://localhost:8000/docs
 ```
 
-## AWS Deployment
+Set these values in `.env`:
 
-### Infrastructure Setup (Terraform)
+- `SECRET_KEY`: unique random value, at least 32 characters.
+- `OPENAI_API_KEY`: provider credential.
+- `POSTGRES_PASSWORD`: URL-safe database password.
+- `REDIS_PASSWORD`: URL-safe Redis password.
 
-```hcl
-# main.tf
-provider "aws" {
-  region = "us-east-1"
-}
-
-# ECS Cluster
-resource "aws_ecs_cluster" "lexora" {
-  name = "lexora-cluster"
-}
-
-# RDS PostgreSQL
-resource "aws_db_instance" "postgres" {
-  identifier           = "lexora-postgres"
-  engine              = "postgres"
-  engine_version      = "15.3"
-  instance_class      = "db.t3.medium"
-  allocated_storage   = 20
-  db_name             = "lexora"
-  username            = "postgres"
-  password            = var.db_password
-}
-
-# ElastiCache Redis
-resource "aws_elasticache_cluster" "redis" {
-  cluster_id           = "lexora-redis"
-  engine              = "redis"
-  node_type           = "cache.t3.micro"
-  num_cache_nodes     = 1
-  parameter_group_name = "default.redis7"
-}
-
-# ECR Repository
-resource "aws_ecr_repository" "lexora" {
-  name = "lexora-app"
-}
-```
-
-### ECS Task Definition
-
-```json
-{
-  "family": "lexora",
-  "networkMode": "awsvpc",
-  "requiresCompatibilities": ["FARGATE"],
-  "cpu": "512",
-  "memory": "1024",
-  "executionRoleArn": "ecsTaskExecutionRole",
-  "containerDefinitions": [
-    {
-      "name": "app",
-      "image": "your-account.dkr.ecr.us-east-1.amazonaws.com/lexora:latest",
-      "essential": true,
-      "portMappings": [
-        {"containerPort": 8000, "protocol": "tcp"}
-      ],
-      "environment": [
-        {"name": "DATABASE_URL", "value": "postgresql+asyncpg://..."},
-        {"name": "REDIS_URL", "value": "redis://..."}
-      ],
-      "logConfiguration": {
-        "logDriver": "awslogs",
-        "options": {
-          "awslogs-group": "/ecs/lexora",
-          "awslogs-region": "us-east-1"
-        }
-      }
-    }
-  ]
-}
-```
-
-### Deployment Commands
+Generate secrets with:
 
 ```bash
-# Build and push image
-aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin your-account.dkr.ecr.us-east-1.amazonaws.com
-docker build -t lexora -f docker/Dockerfile .
-docker tag lexora:latest your-account.dkr.ecr.us-east-1.amazonaws.com/lexora:latest
-docker push your-account.dkr.ecr.us-east-1.amazonaws.com/lexora:latest
-
-# Update ECS service
-aws ecs update-service --cluster lexora-cluster --service lexora --force-new-deployment
+python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-## GCP Deployment
-
-### Infrastructure Setup
+Start the stack:
 
 ```bash
-# Enable services
-gcloud services enable compute.googleapis.com container.googleapis.com cloudrun.googleapis.com
-
-# Create Cloud SQL instance
-gcloud sql instances create lexora-postgres \
-    --database-version=POSTGRES_15 \
-    --tier=db-f1-micro \
-    --region=us-us1
-
-# Create Redis instance
-gcloud redis instances create lexora-redis --zone=us-central1-a --tier=basic
-
-# Create Artifact Registry
-gcloud artifacts repositories create lexora --repository-type=docker --location=us-central1
+docker compose up --build -d
+docker compose ps
+docker compose logs -f app
 ```
 
-### Cloud Run Deployment
+Services:
+
+| Service | Purpose | Host exposure |
+|---|---|---|
+| `app` | FastAPI API and migration-aware startup | `localhost:8000` |
+| `celery-worker` | Background document processing | None |
+| `postgres` | PostgreSQL 15 | Internal network only |
+| `redis` | Authenticated Redis with AOF | Internal network only |
+
+Open http://localhost:8000/docs. Readiness is available at `/ready`.
+
+## Configuration
+
+Compose injects container hostnames and credentials. Host-native development uses the localhost URLs in `.env.example`.
+
+For production, set `ENVIRONMENT=production`. Startup then rejects:
+
+- Placeholder or short JWT secrets.
+- Missing or placeholder OpenAI credentials.
+- Wildcard CORS origins.
+- Development PostgreSQL credentials.
+- Unauthenticated or loopback Redis URLs.
+
+Keep `DOCUMENT_PROCESSING_MODE=background` when running the worker. The Compose stack sets this automatically.
+
+## Database migrations
+
+The API entrypoint runs `alembic upgrade head` before Uvicorn starts. The worker does not run migrations.
+
+For an external deployment, run migrations as a separate controlled job:
 
 ```bash
-# Build and deploy
-gcloud builds submit --tag us-central1-docker.pkg.dev/your-project/lexora/lexora
-
-gcloud run deploy lexora \
-    --image us-central1-docker.pkg.dev/your-project/lexora/lexora \
-    --platform managed \
-    --region us-central1 \
-    --allow-unauthenticated \
-    --set-env-vars DATABASE_URL="postgresql+asyncpg://...",REDIS_URL="redis://..."
+uv run alembic upgrade head
+uv run alembic check
 ```
 
-## Environment Variables
+### Existing development databases
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `DATABASE_URL` | PostgreSQL connection string | Required |
-| `REDIS_URL` | Redis connection string | Required |
-| `SECRET_KEY` | JWT secret key | Required |
-| `OPENAI_API_KEY` | OpenAI API key | Required |
-| `OPENAI_MODEL` | LLM model | gpt-4-turbo-preview |
-| `UPLOAD_DIR` | File upload directory | ./uploads |
-| `FAISS_INDEX_PATH` | Vector store path | ./data/faiss |
+Databases created by the old `create_all` startup match revision `0001_initial`. Verify that assumption, then adopt the migration history:
 
-## Scaling Considerations
-
-### 10k+ Users
-
-1. **Auto-scaling**: Configure ECS/Cloud Run auto-scaling based on request count
-2. **Read Replicas**: Add PostgreSQL read replicas for read-heavy workloads
-3. **Vector DB Migration**: Move from FAISS to Pinecone/Weaviate for better scaling
-4. **CDN**: Add CloudFront/Cloud CDN for static assets
-5. **Rate Limiting**: Implement API gateway rate limiting
-
-### Performance Tuning
-
-```python
-# Connection pooling
-DATABASE_POOL_SIZE = 20
-DATABASE_MAX_OVERFLOW = 10
-
-# Embedding batching
-EMBEDDING_BATCH_SIZE = 100
-
-# Redis caching
-CACHE_TTL = 3600  # 1 hour
+```bash
+uv run alembic stamp 0001_initial
+uv run alembic upgrade head
 ```
 
-## Monitoring
+Do not stamp a database whose schema differs. Reconcile it manually or restore a backup first.
 
-### Prometheus Metrics
+## Production checklist
 
-- Request latency (histogram)
-- Request count (counter)
-- Error rate (counter)
-- Document processing time (histogram)
-- LLM token usage (counter)
+- Use managed PostgreSQL and Redis with encryption, backups, alerts, and restricted network access.
+- Store secrets in a secret manager; never bake `.env` into an image.
+- Put the API behind HTTPS, a trusted proxy, request-size limits, and optional WAF rules.
+- Set `TRUSTED_PROXY_IPS` to the proxy's actual IP or CIDR support in the outer proxy. Do not trust arbitrary forwarding headers.
+- Restrict `CORS_ORIGINS` to known frontends.
+- Scrape `/metrics` from a private monitoring network.
+- Alert on `/ready` failures, 5xx rates, p95 latency, Redis errors, Celery queue depth, and database pool exhaustion.
+- Apply OpenAI spending limits and data-retention policy.
+- Run registration controls at the edge if public sign-up is not desired.
 
-### Logging
+## Storage and backups
 
-- Structured JSON logging
-- Log levels: DEBUG, INFO, WARNING, ERROR
-- Integration: CloudWatch Logs / Stackdriver
+Compose uses named volumes for PostgreSQL, Redis, uploads, and FAISS snapshots.
 
-### Alerts
+Back up as one consistent set:
 
-- High error rate (>5%)
-- High latency (p95 > 2s)
-- Database connection exhaustion
-- Redis memory usage > 80%
+1. PostgreSQL snapshot.
+2. `uploads` volume.
+3. `data/faiss` volume.
 
-## Security
+FAISS locking and atomic snapshots protect against process races and partial writes; they do not replace backups. Retention and deletion jobs must cover all three stores.
 
-1. **HTTPS/TLS**: Always use HTTPS in production
-2. **Secrets**: Use AWS Secrets Manager / GCP Secret Manager
-3. **VPC**: Run services in private subnets
-4. **WAF**: Add WAF rules for API protection
-5. **CORS**: Configure allowed origins
+## Scaling boundaries
 
-## Backup & Recovery
+The current FAISS implementation supports multiple API/worker processes on one shared filesystem. It does not support independent hosts with separate volumes. Before multi-host deployment:
 
-- Daily PostgreSQL automated backups (7-day retention)
-- Redis AOF persistence
-- FAISS index snapshots to S3
-- Disaster recovery plan documentation
+1. Move vectors and chunk metadata to pgvector or another shared vector database.
+2. Move uploads to object storage with lifecycle rules.
+3. Run one controlled migration job before rolling application replicas.
+4. Load-test retrieval, streaming, ingestion, and provider quotas with representative documents.
+
+## Rollback
+
+Application rollbacks must remain compatible with the current schema. Apply forward fixes where possible. If a downgrade is required:
+
+```bash
+uv run alembic downgrade -1
+```
+
+Test downgrade behavior on a restored database copy before using it in production.
+
+## Useful commands
+
+```bash
+docker compose logs -f app celery-worker
+docker compose exec app /app/.venv/bin/alembic current
+docker compose exec app /app/.venv/bin/alembic upgrade head
+docker compose down
+```
+
+`docker compose down -v` deletes all database, cache, upload, and vector data. Use it only for disposable environments.
+

@@ -17,7 +17,7 @@ It needs no OpenAI key, no database, and no network, so it runs in CI and on a f
 
 ## Current result
 
-Run on `main` on 2026-11-18:
+Run on `main` on 2026-11-25:
 
 ```text
 PASS refund_policy: 2 chunks, top-3 contains 'support@example.com'
@@ -38,8 +38,8 @@ The script exits non-zero on any miss, so a chunking regression that separates a
 ## How to run it
 
 ```bash
-python scripts/eval_retrieval.py
-python scripts/eval_retrieval.py --top-k 5
+uv run python scripts/eval_retrieval.py
+uv run python scripts/eval_retrieval.py --top-k 5
 ```
 
 ## Why keyword recall is the right floor

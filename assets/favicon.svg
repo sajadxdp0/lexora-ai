@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Lexora</title>
+  <rect width="64" height="64" rx="18" fill="#111827"/>
+  <path d="M20 20h7v27h17v7H20z" fill="#ffffff"/>
+  <path d="M49 12l2.8 7.2L59 22l-7.2 2.8L49 32l-2.8-7.2L39 22l7.2-2.8z" fill="#67e8f9"/>
+</svg>
